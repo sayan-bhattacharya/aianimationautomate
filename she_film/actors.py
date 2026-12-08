@@ -1303,18 +1303,18 @@ def beasts_reflect(frame, plates, herd, t=0.0, stillness=0.0):
                 
                 # Water images stay subordinate to the animal: reflected light
                 # is broad and soft, never a second crisp dinosaur silhouette.
-                top_fade = lerp(0.30, 0.88, night_factor) + 0.035 * float(stillness)
-                bot_fade = lerp(0.01, 0.10, night_factor)
+                top_fade = lerp(0.30, 0.66, night_factor) + 0.035 * float(stillness)
+                bot_fade = lerp(0.01, 0.07, night_factor)
                 fade = np.linspace(top_fade, bot_fade, max_ref_h, dtype=np.float32)[:, None, None]
                 
                 ref_sprite = spr[:max_ref_h][::-1].copy()
                 ref_sprite[:, :, 3:4] *= fade * (0.80 + 0.20 * piano_onset) * _edge_presence(x, sw)
                 
                 # In daylight: warm amber-teal tint; At night: luminous moonlit silvery-blue radiance
-                # Guaranteeing dinosaurs' reflections are vividly visible on the ocean
-                r_add = 9.0 + 8.0 * sun_visibility + 24.0 * warm + 70.0 * night_factor + 5.0 * crimson(t)
-                g_add = 11.0 + 5.0 * sun_visibility + 14.0 * warm + 99.0 * night_factor + 3.0 * crimson(t)
-                b_add = 15.0 + 3.0 * sun_visibility + 6.0 * warm + 132.0 * night_factor + 8.0 * crimson(t)
+                # Moonlight lifts the reflection without overpowering the animal above it.
+                r_add = 9.0 + 8.0 * sun_visibility + 24.0 * warm + 48.0 * night_factor + 5.0 * crimson(t)
+                g_add = 11.0 + 5.0 * sun_visibility + 14.0 * warm + 66.0 * night_factor + 3.0 * crimson(t)
+                b_add = 15.0 + 3.0 * sun_visibility + 6.0 * warm + 82.0 * night_factor + 8.0 * crimson(t)
                 
                 ref_sprite[:, :, 0] = np.clip(ref_sprite[:, :, 0] * 0.70 + r_add, 0, 255)
                 ref_sprite[:, :, 1] = np.clip(ref_sprite[:, :, 1] * 0.78 + g_add, 0, 255)
@@ -1329,8 +1329,8 @@ def beasts_reflect(frame, plates, herd, t=0.0, stillness=0.0):
                 
                 # A slight blur gives the mirrored form a water-soft edge.
                 ref_sprite[:, :, :3] = cv2.GaussianBlur(ref_sprite[:, :, :3], (0, 0), 1.1)
-                ref_sprite[:, :, 3] = cv2.GaussianBlur(ref_sprite[:, :, 3], (0, 0), 1.2)
-                eff_over_alpha = lerp(0.46, 0.80, night_factor)
+                ref_sprite[:, :, 3] = cv2.GaussianBlur(ref_sprite[:, :, 3], (0, 0), 1.2 + 0.75 * night_factor)
+                eff_over_alpha = lerp(0.46, 0.64, night_factor)
                 over(frame, ref_sprite, ref_x, ref_y, eff_over_alpha)
 
 
