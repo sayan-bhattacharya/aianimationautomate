@@ -320,9 +320,37 @@ def _render_studio_screens(base_studio, t, plates=None):
     return studio
 
 
+def _finish_frame(frame, plates, t):
+    exposure, warmth = scene_light(t)
+    if exposure > 1.01:
+        frame *= exposure
+        frame[:, :, 0] += 48.0 * warmth
+        frame[:, :, 1] += 22.0 * warmth
+    frame *= plates["vignette"]
+
+    # Apply scene-specific "SHE Crystal Nocturne" teal-and-orange grade before end card
+    frame = grade.crystal_nocturne(frame, t)
+
+    # Give the awakened studio a short, gentle handoff to a restrained brand
+    # end card. The final two seconds fade both picture and credits to black.
+    if t >= OUTRO_TRANSITION_START and plates.get("outro_card") is not None:
+        card_mix = smooth((t - OUTRO_TRANSITION_START) / 2.0)
+        card = outro.animate_outro_card(plates["outro_card"], t)
+        frame = frame * (1.0 - card_mix) + card * card_mix
+    if t >= OUTRO_FADE_START:
+        picture_fade = smooth((t - OUTRO_FADE_START) / (DURATION - OUTRO_FADE_START))
+        frame *= 1.0 - picture_fade
+    return np.clip(frame, 0, 255).astype(np.uint8)
+
+
 def render(plates, t):
     if t < 8.0:
         return _logo_frame(plates, t)
+
+    veil = dream(t)
+    if veil >= 1.0:
+        # The telemetry suite has fully replaced the landscape.
+        return _finish_frame(_render_studio_screens(plates["lab"], t, plates), plates, t)
 
     day, warm, night = sky_weights(t)
     sun_body = sun(t)
@@ -550,7 +578,6 @@ def render(plates, t):
     actors.birds(frame, plates, t, birds(t), stillness=still)
 
     # The Waking / Glitch De-rezzing Transition into the 1970s Telemetry Studio & Front-Facing Buddha
-    veil = dream(t)
     if veil > 0.005:
         # Front-facing Buddha in walnut telemetry suite with animated CRT screen feeds
         physical_reality = _render_studio_screens(plates["lab"], t, plates)
@@ -586,23 +613,4 @@ def render(plates, t):
             frame = mixed
 
 
-    exposure, warmth = scene_light(t)
-    if exposure > 1.01:
-        frame *= exposure
-        frame[:, :, 0] += 48.0 * warmth
-        frame[:, :, 1] += 22.0 * warmth
-    frame *= plates["vignette"]
-
-    # Apply scene-specific "SHE Crystal Nocturne" teal-and-orange grade before end card
-    frame = grade.crystal_nocturne(frame, t)
-
-    # Give the awakened studio a short, gentle handoff to a restrained brand
-    # end card. The final two seconds fade both picture and credits to black.
-    if t >= OUTRO_TRANSITION_START and plates.get("outro_card") is not None:
-        card_mix = smooth((t - OUTRO_TRANSITION_START) / 2.0)
-        card = outro.animate_outro_card(plates["outro_card"], t)
-        frame = frame * (1.0 - card_mix) + card * card_mix
-    if t >= OUTRO_FADE_START:
-        picture_fade = smooth((t - OUTRO_FADE_START) / (DURATION - OUTRO_FADE_START))
-        frame *= 1.0 - picture_fade
-    return np.clip(frame, 0, 255).astype(np.uint8)
+    return _finish_frame(frame, plates, t)

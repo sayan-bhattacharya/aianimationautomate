@@ -211,7 +211,7 @@ def upscale_master(resolution):
     if resolution not in dimensions:
         raise ValueError(f"Unsupported upscale target: {resolution}")
     width, height = dimensions[resolution]
-    output = os.path.join(ROOT, f"she_full_song_master_{resolution}.mp4")
+    output = os.path.join(OUTPUT_DIR, f"she_full_song_master_{resolution}.mp4")
     temporary = output + ".partial.mp4"
     print(f"Upscaling 1080p master to {resolution.upper()} ({width}x{height}) with Lanczos + restrained sharpening on CPU...", flush=True)
     cmd = [
