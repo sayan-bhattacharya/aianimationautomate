@@ -1,97 +1,51 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cd -- "$(dirname -- "$0")"
 
-BASE="/teamspace/studios/this_studio"
-[ -d "$BASE" ] || BASE="$PWD"
-REPO="$BASE/aianimationautomate"
-OUT_DIR="$BASE/SHE_Film_4K_OpenCV"
-CHUNKS_DIR="$OUT_DIR/chunks_1080p"
-mkdir -p "$CHUNKS_DIR"
+mode=${1:---render}
+case "$mode" in
+    --check|--render) ;;
+    *) echo "Usage: bash run_lightning_opencv_4k.sh [--check|--render]" >&2; exit 2 ;;
+esac
 
-echo "=== 1. Installing OpenCV / Librosa / FFmpeg ==="
-sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
-pip install -q opencv-python pillow numpy librosa
+base=/teamspace/studios/this_studio
+[[ -d "$base" ]] || base=$PWD
+revision=$(git rev-parse --short=12 HEAD)
+if ! git diff --quiet HEAD --; then
+    echo "The checkout has tracked changes. Use a clean revision so cached chunks match the source." >&2
+    exit 1
+fi
+export SHE_RENDER_DIR="${SHE_RENDER_DIR:-$base/SHE_Film_4K_OpenCV}/$revision"
+export SHE_SCREENS_CACHE="$SHE_RENDER_DIR/screens_90s.npz"
+export SHE_RENDER_WORKERS="${SHE_RENDER_WORKERS:-2}"
+mkdir -p "$SHE_RENDER_DIR"
+exec 9>"$SHE_RENDER_DIR/render.lock"
+flock -n 9 || { echo "Another render or preflight is using $SHE_RENDER_DIR" >&2; exit 1; }
+exec > >(tee -a "$SHE_RENDER_DIR/render.log") 2>&1
+echo "SHE $revision $mode — $SHE_RENDER_DIR"
 
-cd "$REPO"
-export PYTHONPATH="$REPO:${PYTHONPATH:-}"
+for image in assets/she_teaser_end_card.png assets/screens/clip-02.mp4 She.wav; do
+    [[ -s "$image" ]] || { echo "Required render asset is missing: $image" >&2; exit 1; }
+done
+if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+    sudo apt-get update -qq
+    sudo apt-get install -y -qq ffmpeg
+fi
+if ! python3 -c 'import cv2, numpy, PIL' 2>/dev/null; then
+    python3 -m venv "$SHE_RENDER_DIR/venv"
+    source "$SHE_RENDER_DIR/venv/bin/activate"
+    if ! python3 -c 'import cv2, numpy, PIL' 2>/dev/null; then
+        python3 -m pip install opencv-python-headless numpy pillow
+    fi
+fi
 
-echo "=== 2. Generating Screens Cache ==="
-python3 -m she_film.generate_screens_cache
-
-echo "=== 3. Rendering 10 Chunks in Parallel (Multi-Core + Self-Healing Resume) ==="
-cat <<'PY' > "$OUT_DIR/render_opencv_chunks.py"
-import multiprocessing as mp
-import os, shutil, subprocess
-import cv2, numpy as np
-from she_film.clock import FPS, HEIGHT, TOTAL_FRAMES, WIDTH
-
-BASE = "/teamspace/studios/this_studio"
-if not os.path.exists(BASE):
-    BASE = os.getcwd()
-REPO = os.path.join(BASE, "aianimationautomate")
-OUT_DIR = os.path.join(BASE, "SHE_Film_4K_OpenCV")
-CHUNKS_DIR = os.path.join(OUT_DIR, "chunks_1080p")
-
-CHUNK_SIZE = 1068
-n_chunks = (TOTAL_FRAMES + CHUNK_SIZE - 1) // CHUNK_SIZE
-chunk_paths = [os.path.join(CHUNKS_DIR, f"chunk_{ci+1:02d}.mp4") for ci in range(n_chunks)]
-
-_PLATES = None
-def _init_worker():
-    global _PLATES
-    cv2.setNumThreads(1)
-    from she_film import plates
-    _PLATES = plates.load()
-
-def _render_chunk(ci):
-    from she_film import frame
-    f0 = ci * CHUNK_SIZE
-    f1 = min(TOTAL_FRAMES, f0 + CHUNK_SIZE)
-    c_path = chunk_paths[ci]
-    if os.path.exists(c_path) and os.path.getsize(c_path) > 100_000:
-        print(f"Skipping completed chunk {ci+1:02d}", flush=True)
-        return c_path
-    tmp_c = os.path.join(OUT_DIR, f"tmp_chunk_{ci+1:02d}.mp4")
-    vw = cv2.VideoWriter(tmp_c, cv2.VideoWriter_fourcc(*"mp4v"), FPS, (WIDTH, HEIGHT))
-    for fi in range(f0, f1):
-        rgb = frame.render(_PLATES, fi / FPS)
-        vw.write(cv2.cvtColor(np.clip(rgb, 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR))
-    vw.release()
-    shutil.move(tmp_c, c_path)
-    print(f"✓ Saved chunk {ci+1:02d}/{n_chunks}: {c_path}", flush=True)
-    return c_path
-
-if __name__ == "__main__":
-    pending = [ci for ci, p in enumerate(chunk_paths) if not (os.path.exists(p) and os.path.getsize(p) > 100_000)]
-    workers = max(1, min(6, os.cpu_count() or 2, len(pending) or 1))
-    print(f"CPU cores: {os.cpu_count()} | Parallel workers: {workers} | Pending chunks: {len(pending)}/{n_chunks}", flush=True)
-    if pending:
-        ctx = mp.get_context("fork")
-        with ctx.Pool(processes=workers, initializer=_init_worker) as pool:
-            pool.map(_render_chunk, pending)
-
-    concat_txt = os.path.join(OUT_DIR, "concat_4k.txt")
-    with open(concat_txt, "w") as f:
-        for cp in chunk_paths:
-            f.write(f"file '{cp}'\n")
-
-    MASTER_1080 = os.path.join(OUT_DIR, "she_full_song_1080p_master.mp4")
-    if not (os.path.exists(MASTER_1080) and os.path.getsize(MASTER_1080) > 1_000_000):
-        subprocess.run([
-            "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt,
-            "-i", os.path.join(REPO, "She.wav"),
-            "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-shortest", MASTER_1080
-        ], check=True)
-        print("✓ Safe-point 1080p master saved:", MASTER_1080, flush=True)
-
-    MASTER_4K = os.path.join(OUT_DIR, "she_full_song_4K_crystal_nocturne_master.mp4")
-    print("Upscaling 1080p -> 4K (3840x2160)...", flush=True)
-    subprocess.run([
-        "ffmpeg", "-y", "-i", MASTER_1080,
-        "-vf", "scale=3840:2160:flags=lanczos,unsharp=5:5:0.45:5:5:0.0",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p",
-        "-c:a", "copy", MASTER_4K
-    ], check=True)
-    print("✓ Final 4K OpenCV Master ready:", MASTER_4K, flush=True)
-PY
-python3 "$OUT_DIR/render_opencv_chunks.py"
+if [[ ! -s "$SHE_SCREENS_CACHE" ]]; then
+    python3 -c 'import os; from she_film.generate_screens_cache import build_screens_cache; build_screens_cache(os.environ["SHE_RENDER_DIR"])'
+fi
+if [[ "$mode" == "--check" ]]; then
+    python3 -m she_film.render_3min --stills
+    python3 -m she_film.render_3min --chunk 430 435 "$SHE_RENDER_DIR/studio_motion_check.mp4"
+    echo "Review stills_full_song/00_contact_sheet.jpg and studio_motion_check.mp4 in $SHE_RENDER_DIR"
+else
+    python3 -m she_film.render_3min --4k --preserve-grade
+fi

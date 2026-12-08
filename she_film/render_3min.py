@@ -1,5 +1,6 @@
 """Render the 7:25 song film in independently restartable 45s chunks."""
 import os
+import json
 import math
 import subprocess
 import sys
@@ -8,18 +9,24 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from she_film.clock import DURATION, FPS, HEIGHT, WIDTH, audit
+from she_film.clock import DURATION, FPS, HEIGHT, TOTAL_FRAMES, WIDTH, audit
 from she_film.frame import render
 from she_film.plates import load
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
 AUDIO = os.path.join(ROOT, "She.wav")
-OUTPUT = os.path.join(ROOT, "she_full_song_master.mp4")
-STILLS = os.path.join(ROOT, "stills_full_song")
+OUTPUT_DIR = os.environ.get("SHE_RENDER_DIR", ROOT)
+CHUNK_DIR = os.path.join(OUTPUT_DIR, "chunks") if OUTPUT_DIR != ROOT else os.path.join(ROOT, "she_film", "cache")
+OUTPUT = os.path.join(OUTPUT_DIR, "she_full_song_master.mp4")
+STILLS = os.path.join(OUTPUT_DIR, "stills_full_song")
 
 MARKS = [
-    (25.0, "00a_early_growth_25s"),
-    (18.0, "01_title_dawn"),
+    (15.0, "01_opening_credits"),
+    (31.0, "02a_mushrooms_rising_sun"),
+    (83.0, "03a_mushrooms_daylight"),
+    (118.0, "03b_mushrooms_setting_sun"),
+    (126.0, "04a_mushrooms_twilight"),
+    (145.0, "04b_mushrooms_moonlight"),
     (48.0, "02_spores"),
     (88.0, "03_mushroom_bloom"),
     (126.0, "04_first_twilight"),
@@ -40,7 +47,8 @@ MARKS = [
     (420.0, "11a_studio_screen_start_420s"),
     (426.0, "11_matrix_glitch_tearing"),
     (430.0, "11b_studio_screen_motion_430s"),
-    (438.0, "12_retro_telemetry_studio_animated_screens"),
+    (434.0, "12_retro_telemetry_studio_animated_screens"),
+    (441.0, "13_teaser_end_credits"),
 ]
 
 
@@ -91,33 +99,44 @@ def _sheet(images):
     return sheet
 
 
+def video_matches(path, frames, width=WIDTH, height=HEIGHT, audio=False):
+    if not os.path.isfile(path):
+        return False
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries",
+         "stream=codec_type,width,height,nb_frames,avg_frame_rate,duration", "-of", "json", path],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        return False
+    streams = json.loads(result.stdout)["streams"]
+    picture = next((stream for stream in streams if stream["codec_type"] == "video"), {})
+    sound = next((stream for stream in streams if stream["codec_type"] == "audio"), {})
+    return (picture.get("nb_frames") == str(frames)
+            and picture.get("width") == width and picture.get("height") == height
+            and picture.get("avg_frame_rate") == f"{FPS}/1"
+            and (not audio or abs(float(sound.get("duration", 0)) - DURATION) < 1 / FPS))
+
+
 def render_chunk(bounds):
     start, end, path = bounds
-    expected_frames = int((end - start) * FPS)
-    if os.path.exists(path) and os.path.getsize(path) > 500_000:
-        try:
-            import cv2
-            cap = cv2.VideoCapture(path)
-            actual_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            cap.release()
-            if actual_frames >= expected_frames - 2:
-                print(f"[CACHE HIT] Chunk already verified ({actual_frames}/{expected_frames} frames): {path}", flush=True)
-                return
-            else:
-                print(f"[CACHE CORRUPT] Incomplete chunk {path} ({actual_frames}/{expected_frames} frames), re-rendering...", flush=True)
-        except Exception:
-            pass
-    plates = load()
-    n0, n1 = int(start * FPS), int(end * FPS)
+    n0, n1 = round(start * FPS), round(end * FPS)
     total_frames = n1 - n0
+    if video_matches(path, total_frames):
+        print(f"[CACHE HIT] {total_frames} frames: {path}", flush=True)
+        return
+    import cv2
+    cv2.setNumThreads(1)
+    plates = load()
+    temporary = path + ".partial.mp4"
     cmd = [
         "ffmpeg", "-y",
         "-f", "rawvideo", "-vcodec", "rawvideo",
         "-s", f"{WIDTH}x{HEIGHT}", "-pix_fmt", "rgb24", "-r", str(FPS),
         "-i", "-",
-        "-c:v", "libx264", "-crf", "18", "-preset", "fast",
+        "-c:v", "libx264", "-crf", "17", "-preset", "fast", "-threads", "2",
         "-pix_fmt", "yuv420p",
-        path,
+        temporary,
     ]
     log = open(path + ".log", "w")
     pipe = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=log)
@@ -131,8 +150,9 @@ def render_chunk(bounds):
         pipe.stdin.close()
         pipe.wait()
         log.close()
-    if pipe.returncode != 0:
-        raise SystemExit(f"ffmpeg failed {pipe.returncode} {path}")
+    if pipe.returncode != 0 or not video_matches(temporary, total_frames):
+        raise SystemExit(f"Chunk failed validation: {path} (see {path}.log)")
+    os.replace(temporary, path)
     print(f"[COMPLETE] {path} ({os.path.getsize(path) / 1024 / 1024:.1f} MB)", flush=True)
 
 
@@ -145,7 +165,7 @@ def _has_nvenc():
 
 
 def render_movie():
-    cache = os.path.join(ROOT, "she_film", "cache")
+    cache = CHUNK_DIR
     os.makedirs(cache, exist_ok=True)
     chunk_seconds = 45
     chunks = []
@@ -181,7 +201,8 @@ def render_movie():
             if code:
                 raise SystemExit(f"chunk failed ({bounds[0]}–{bounds[1]}s), exit {code}")
             print(f"completed {bounds[0]:.0f}–{bounds[1]:.0f}s", flush=True)
-    stitch_movie(enable_4k=("--4k" in sys.argv))
+    if not stitch_movie(enable_4k=("--4k" in sys.argv)):
+        raise SystemExit(1)
 
 
 def upscale_master(resolution):
@@ -191,20 +212,24 @@ def upscale_master(resolution):
         raise ValueError(f"Unsupported upscale target: {resolution}")
     width, height = dimensions[resolution]
     output = os.path.join(ROOT, f"she_full_song_master_{resolution}.mp4")
+    temporary = output + ".partial.mp4"
     print(f"Upscaling 1080p master to {resolution.upper()} ({width}x{height}) with Lanczos + restrained sharpening on CPU...", flush=True)
     cmd = [
         "ffmpeg", "-y", "-i", OUTPUT,
         "-vf", f"scale={width}:{height}:flags=lanczos,unsharp=5:5:0.25:5:5:0.0",
         "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
-        "-c:a", "copy", "-movflags", "+faststart", output,
+        "-c:a", "copy", "-movflags", "+faststart", temporary,
     ]
     subprocess.check_call(cmd)
+    if not video_matches(temporary, TOTAL_FRAMES, width, height, audio=True):
+        raise SystemExit(f"Upscaled master failed validation: {temporary}")
+    os.replace(temporary, output)
     print(f"[SUCCESS] {resolution.upper()} upscale: {output}  {os.path.getsize(output) / 1024 / 1024:.1f} MB", flush=True)
     return output
 
 
 def stitch_movie(enable_4k=False):
-    cache = os.path.join(ROOT, "she_film", "cache")
+    cache = CHUNK_DIR
     chunk_seconds = 45
     chunks = []
     for i, start in enumerate(range(0, math.ceil(DURATION / chunk_seconds) * chunk_seconds, chunk_seconds)):
@@ -212,7 +237,7 @@ def stitch_movie(enable_4k=False):
         path = os.path.join(cache, f"song_{i:02d}.mp4")
         chunks.append((start, end, path))
 
-    missing = [p for _, _, p in chunks if not os.path.exists(p) or os.path.getsize(p) < 100_000]
+    missing = [path for start, end, path in chunks if not video_matches(path, round((end - start) * FPS))]
     if missing:
         print(f"[ERROR] Cannot stitch, {len(missing)} chunk(s) missing/incomplete:")
         for m in missing:
@@ -223,18 +248,24 @@ def stitch_movie(enable_4k=False):
     with open(listing, "w", encoding="utf-8") as handle:
         for _, _, path in chunks:
             handle.write(f"file '{path.replace(chr(92), '/')}'\n")
+    temporary = OUTPUT + ".partial.mp4"
+    if "--preserve-grade" in sys.argv:
+        picture_options = ["-c:v", "copy"]
+    else:
+        picture_options = ["-vf", "colorchannelmixer=rr=1.018:gg=1.006:bb=0.88",
+                           "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p"]
     cmd = [
         "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", listing,
         "-i", AUDIO, "-t", str(DURATION),
-        # Refined blue-blocker finish: 12% blue suppression with restrained
-        # red/green lift for amber warmth, without a contrast curve or vignette.
-        "-vf", "colorchannelmixer=rr=1.018:gg=1.006:bb=0.88",
-        "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
+        *picture_options,
         "-c:a", "aac", "-b:a", "320k",
         "-af", f"afade=t=in:ss=0:d=1.2,afade=t=out:st={DURATION-12:.3f}:d=12",
-        OUTPUT,
+        "-movflags", "+faststart", temporary,
     ]
     subprocess.check_call(cmd)
+    if not video_matches(temporary, TOTAL_FRAMES, audio=True):
+        raise SystemExit(f"1080p master failed validation: {temporary}")
+    os.replace(temporary, OUTPUT)
     print(f"[SUCCESS] 1080p Master: {OUTPUT}  {DURATION:.3f}s  {os.path.getsize(OUTPUT) / 1024 / 1024:.1f} MB", flush=True)
 
     if enable_4k or "--4k" in sys.argv:
@@ -250,7 +281,8 @@ def main():
         render_chunk((float(sys.argv[index + 1]), float(sys.argv[index + 2]), sys.argv[index + 3]))
         return
     if "--stitch" in sys.argv:
-        stitch_movie(enable_4k=("--4k" in sys.argv))
+        if not stitch_movie(enable_4k=("--4k" in sys.argv)):
+            raise SystemExit(1)
         return
     if "--upscale-only" in sys.argv:
         targets = [target for target in ("4k", "8k") if f"--{target}" in sys.argv]
