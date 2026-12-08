@@ -24,7 +24,7 @@ flock -n 9 || { echo "Another render or preflight is using $SHE_RENDER_DIR" >&2;
 exec > >(tee -a "$SHE_RENDER_DIR/render.log") 2>&1
 echo "SHE $revision $mode — $SHE_RENDER_DIR"
 
-for image in assets/she_teaser_end_card.png assets/screens/clip-02.mp4 She.wav; do
+for image in assets/she_teaser_end_card.png assets/screens/clip-02.mp4 assets/screens/dino_clean_19s.mp4 She.wav; do
     [[ -s "$image" ]] || { echo "Required render asset is missing: $image" >&2; exit 1; }
 done
 if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then

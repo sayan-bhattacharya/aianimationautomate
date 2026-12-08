@@ -285,7 +285,7 @@ def _channel_hop_loop():
 
 
 def _romance_loop(path):
-    """Frame the existing romance shot around the two actors for the portrait CRT."""
+    """Frame the existing romance shot as a black-and-white portrait feed."""
     out_w, out_h = FRAME_SIZE
     raw_frames = []
     cap = cv2.VideoCapture(path)
@@ -298,16 +298,50 @@ def _romance_loop(path):
             crop_w = min(w, round(h * out_w / out_h))
             x0 = (w - crop_w) // 2
             crop = bgr[:, x0:x0 + crop_w]
-            rgb = cv2.cvtColor(cv2.resize(crop, (out_w, out_h), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
-            raw_frames.append(rgb)
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            gray = cv2.resize(gray, (out_w, out_h), interpolation=cv2.INTER_AREA)
+            raw_frames.append(cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB))
     finally:
         cap.release()
     if not raw_frames:
         raise ValueError(f"No readable frames in the SHE romance clip: {path}")
     turnaround = max(1, len(raw_frames) - 1)
-    phase = (np.arange(FRAME_COUNT) - 4 * FPS) % (2 * turnaround)
+    # Play source seconds 2–7 forward during the studio check at 430–435s.
+    phase = (np.arange(FRAME_COUNT) - 8 * FPS) % (2 * turnaround)
     indices = np.minimum(phase, 2 * turnaround - phase)
     return np.asarray([raw_frames[min(i, len(raw_frames) - 1)] for i in indices], dtype=np.uint8)
+
+
+def _wildlife_dolly_loop(path):
+    """Reframe five seconds of the film's wildlife plate for the narrow CRT."""
+    out_w, out_h = 108, 320
+    shot_length = 5 * FPS
+    cap = cv2.VideoCapture(path)
+    frames = []
+    try:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, round(11.5 * FPS))
+        for index in range(shot_length):
+            ok, bgr = cap.read()
+            if not ok:
+                raise ValueError(f"Wildlife footage ended inside the five-second shot: {path}")
+            height, width = bgr.shape[:2]
+            progress = index / (shot_length - 1)
+            # Ease from the sunlit pagoda cap toward the walking sauropod.
+            travel = progress * progress * (3.0 - 2.0 * progress)
+            crop_h = round(height / (1.08 + .16 * travel))
+            crop_w = round(crop_h * out_w / out_h)
+            cx = width * (.655 + .136 * travel)
+            cy = height * (.47 + .04 * travel)
+            x = int(np.clip(cx - crop_w / 2, 0, width - crop_w))
+            y = int(np.clip(cy - crop_h / 2, 0, height - crop_h))
+            portrait = cv2.resize(bgr[y:y + crop_h, x:x + crop_w], (out_w, out_h),
+                                  interpolation=cv2.INTER_CUBIC)
+            frames.append(cv2.cvtColor(portrait, cv2.COLOR_BGR2RGB))
+    finally:
+        cap.release()
+    # A return pass keeps the background program continuous before the studio reveal.
+    loop = np.asarray(frames + frames[::-1])
+    return loop[np.arange(FRAME_COUNT) % len(loop)]
 
 
 def build_screens_cache(output_dir=None):
@@ -316,7 +350,8 @@ def build_screens_cache(output_dir=None):
         output_dir = os.path.join(film_dir, "cache")
     os.makedirs(output_dir, exist_ok=True)
     cache_dir = os.path.join(film_dir, "cache")
-    romance_path = os.path.join(os.path.dirname(film_dir), "assets", "screens", "clip-02.mp4")
+    screens_dir = os.path.join(os.path.dirname(film_dir), "assets", "screens")
+    romance_path = os.path.join(screens_dir, "clip-02.mp4")
     if os.path.isfile(romance_path):
         arr_romance = _romance_loop(romance_path)
     elif os.environ.get("SHE_SCREENS_CACHE"):
@@ -325,15 +360,15 @@ def build_screens_cache(output_dir=None):
         print(f"[CACHE] Romance source unavailable at {romance_path}; using the coded channel loop.")
         arr_romance = _channel_hop_loop()
     arr_drone = _dinosaur_drone_plate(os.path.join(cache_dir, "flow_pokemon_dino_scaled.png"), variant=0)
-    arr_dino_sim = _dinosaur_drone_plate(os.path.join(cache_dir, "flow_pokemon_dino_scaled.png"), variant=1)
+    arr_wildlife = _wildlife_dolly_loop(os.path.join(screens_dir, "dino_clean_19s.mp4"))
     arr_right = _analog_noise_loop()
     
     out_npz = os.path.join(output_dir, "screens_90s.npz")
     tmp_npz = os.path.join(output_dir, ".screens_90s.tmp.npz")
     np.savez_compressed(tmp_npz, scr_left=arr_drone, scr_mid_left=arr_romance,
-                        scr_mid_right=arr_dino_sim, scr_right=arr_right)
+                        scr_mid_right=arr_wildlife, scr_right=arr_right)
     os.replace(tmp_npz, out_npz)
-    print(f"[CACHE] Built dinosaur / romance / analog CRT loops: {out_npz} ({os.path.getsize(out_npz) / 1024 / 1024:.2f} MB)")
+    print(f"[CACHE] Built dinosaur / monochrome romance / wildlife dolly / analog CRT loops: {out_npz} ({os.path.getsize(out_npz) / 1024 / 1024:.2f} MB)")
     return out_npz
 
 
