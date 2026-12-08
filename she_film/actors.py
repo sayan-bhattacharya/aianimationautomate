@@ -3,7 +3,7 @@ import math
 import cv2
 import numpy as np
 
-from she_film import mirage
+from she_film import mirage, mushroom_shadows
 from she_film.clock import (
     FIR_EMERGENCE_END,
     FIR_EMERGENCE_START,
@@ -477,6 +477,13 @@ def _get_active_mushroom_stands(plates, t):
         th = max(16, int(raw.shape[0] * grow_scale * swell_h_mod))
         scaled = cv2.resize(raw, (tw, th), interpolation=cv2.INTER_LINEAR)
 
+        # Soften the upper edge of tight source crops with a short optical
+        # feather so the crown has no visible horizontal matte edge.
+        if scaled[0, :, 3].max() > .1:
+            crown_rows = max(3, round(th * .025))
+            crown_fade = np.linspace(0, 1, crown_rows, dtype=np.float32)
+            scaled[:crown_rows, :, 3] *= (crown_fade ** 2 * (3 - 2 * crown_fade))[:, None]
+
         # Optical Depth of Field & Atmospheric Perspective (Reverse-engineered from Flow reference):
         # Stand 3 is the primary in-focus hero focal point (pin-sharp); distant and near stands have progressive optical defocus and atmospheric haze.
         day, warm, night = sky_weights(t)
@@ -506,7 +513,7 @@ def _get_active_mushroom_stands(plates, t):
         # Root each sprite on the visible, topmost land contour at its x.
         ground_y = HORIZON - 16
         if ground_profile is not None and 0 <= int(x) < len(ground_profile):
-            ground_y = min(HORIZON - 1, max(0, int(ground_profile[int(x)])))
+            ground_y = min(HORIZON - 1, max(0, int(ground_profile[int(x)]) + 8))
 
         top = ground_y - th
 
@@ -526,6 +533,14 @@ def _get_active_mushroom_stands(plates, t):
         stalk_mask = (scaled[th - sand_encase_h:th, :, 3:4] > 0.10).astype(np.float32)
         scaled[th - sand_encase_h:th, :, :3] += (dune_sand_color - scaled[th - sand_encase_h:th, :, :3]) * sand_up[:, :, None] * stalk_mask
 
+        # Cool the baked warm cap colors with first-night moonlight. During
+        # the crimson return, preserve the designed blue bioluminescence.
+        if night > 0.0 and t < 400.0:
+            moon_mix = min(1.0, night / .96)
+            moon_grade = np.array([.72, .87, 1.08], dtype=np.float32)
+            scaled[:, :, :3] *= 1.0 + (moon_grade - 1.0) * moon_mix
+            np.minimum(scaled[:, :, :3], 255, out=scaled[:, :, :3])
+
         if t >= 400.0:
             # Bioluminescent celestial blue glow on returning mushrooms, modulated by musical phrasing
             return_progress = min(1.0, max(0.0, (t - 400.0) / 12.0))
@@ -542,11 +557,33 @@ def _get_active_mushroom_stands(plates, t):
     return stands
 
 
+def _clean_mushroom_sprite(sprite):
+    # Clean baked-in flat studio pedestal/floor bar at bottom of mushroom sprite
+    spr_clean = sprite.copy()
+    sh_m, sw_m = spr_clean.shape[0], spr_clean.shape[1]
+    # Strip flat low-saturation floor/pedestal pixels in bottom 14%
+    pad_rows = max(8, int(sh_m * 0.14))
+    sub_m = spr_clean[-pad_rows:, :, :]
+    sat_m = np.max(sub_m[:, :, :3], axis=2) - np.min(sub_m[:, :, :3], axis=2)
+    luma_m = 0.114 * sub_m[:, :, 2] + 0.587 * sub_m[:, :, 1] + 0.299 * sub_m[:, :, 0]
+    is_pedestal = (sub_m[:, :, 3] < 0.78) | ((sat_m < 32.0) & (luma_m > 95.0))
+    sub_m[is_pedestal, 3] = 0.0
+    # Organic curved bottom fade (higher at outer edges, deeper in center) so no flat line ever appears
+    cx_norm = np.abs(np.linspace(-1.0, 1.0, sw_m, dtype=np.float32))[None, :]
+    feather_rows = max(6, int(sh_m * 0.08))
+    ry_norm = np.linspace(0.0, 1.0, feather_rows, dtype=np.float32)[:, None]
+    curve_mask = np.clip(1.0 - np.maximum(0.0, ry_norm - (1.0 - 0.45 * cx_norm)) * 2.5, 0.0, 1.0)
+    spr_clean[-feather_rows:, :, 3] *= curve_mask * (1.0 - ry_norm * 0.85)
+    return spr_clean
+
+
 def life(frame, plates, t, alpha=1.0):
     if alpha < 0.02:
         return
     stands = _get_active_mushroom_stands(plates, t)
-    for stand_index, stand in enumerate(stands):
+    stands = [(_clean_mushroom_sprite(stand[0]), *stand[1:]) for stand in stands]
+    mushroom_shadows.apply(frame, mushroom_shadows.shadow_matte(plates, stands, t, alpha), t)
+    for stand in stands:
         spr, x, y, scale, a_fade, wave_delay = stand[:6]
         ground_y = stand[6] if len(stand) > 6 else HORIZON - 1
         
@@ -573,22 +610,7 @@ def life(frame, plates, t, alpha=1.0):
                 0, 255
             ).astype(np.uint8)
 
-        # Clean baked-in flat studio pedestal/floor bar at bottom of mushroom sprite
-        spr_clean = spr.copy()
-        sh_m, sw_m = spr_clean.shape[0], spr_clean.shape[1]
-        # Strip flat low-saturation floor/pedestal pixels in bottom 14%
-        pad_rows = max(8, int(sh_m * 0.14))
-        sub_m = spr_clean[-pad_rows:, :, :]
-        sat_m = np.max(sub_m[:, :, :3], axis=2) - np.min(sub_m[:, :, :3], axis=2)
-        luma_m = 0.114 * sub_m[:, :, 2] + 0.587 * sub_m[:, :, 1] + 0.299 * sub_m[:, :, 0]
-        is_pedestal = (sub_m[:, :, 3] < 0.78) | ((sat_m < 32.0) & (luma_m > 95.0))
-        sub_m[is_pedestal, 3] = 0.0
-        # Organic curved bottom fade (higher at outer edges, deeper in center) so no flat line ever appears
-        cx_norm = np.abs(np.linspace(-1.0, 1.0, sw_m, dtype=np.float32))[None, :]
-        feather_rows = max(6, int(sh_m * 0.08))
-        ry_norm = np.linspace(0.0, 1.0, feather_rows, dtype=np.float32)[:, None]
-        curve_mask = np.clip(1.0 - np.maximum(0.0, ry_norm - (1.0 - 0.45 * cx_norm)) * 2.5, 0.0, 1.0)
-        spr_clean[-feather_rows:, :, 3] *= curve_mask * (1.0 - ry_norm * 0.85)
+        sh_m, sw_m = spr.shape[:2]
 
         # Capture live dune pixels BEFORE drawing sprite for dynamic ground occlusion (padded mask)
         lip_w = max(22, int(sw_m * 0.34))
@@ -604,7 +626,7 @@ def life(frame, plates, t, alpha=1.0):
         y_draw = y + int(sh_m * 0.07)
 
         # Draw firmly grounded mushroom sprite
-        over(frame, spr_clean, x, y_draw, alpha * a_fade)
+        over(frame, spr, x, y_draw, alpha * a_fade)
 
         # Dynamic Live-Dune Occlusion Mask: blends the actual lit dune pixels back over root tips
         if bg_dune is not None:

@@ -1,6 +1,7 @@
 """Create a restrained, editorial end card for the SHE film with a top-down conical light beam."""
 import math
 import os
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -8,6 +9,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from she_film.clock import HEIGHT, WIDTH
 
+TEASER_END_CARD = Path(__file__).resolve().parents[1] / "assets" / "she_teaser_end_card.png"
 
 def _font(size, serif=False, italic=False, bold=False):
     if os.name == "nt":
@@ -95,6 +97,10 @@ def _signature_rule(draw, y):
 def build_outro_card(logo_path=None):
     """Return a 1920x1080 RGB slate with realistic top-down conical light beam,
     prominent 'She' emblem, and larger editorial typography."""
+    if TEASER_END_CARD.is_file():
+        with Image.open(TEASER_END_CARD) as artwork:
+            return np.asarray(artwork.convert("RGB").resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS),
+                              dtype=np.float32)
     yy, xx = np.mgrid[0:HEIGHT, 0:WIDTH].astype(np.float32)
 
     # 1. Base deep warm obsidian/umber background (no blue tint)
@@ -143,11 +149,12 @@ def build_outro_card(logo_path=None):
     _wordmark(draw, WIDTH / 2, 232)
     _signature_rule(draw, 520)
 
-    _centered(draw, 560, "ORIGINAL MUSIC", _font(22, bold=True), gold, tracking=3.2)
-    _centered(draw, 604, "ATANDRA CHAKRABORTY", _font(42, serif=True), ivory, tracking=1.2)
+    _centered(draw, 533, "COMPOSITION BY DRONE WATCH", _font(22, bold=True), gold, tracking=3.2)
+    _centered(draw, 580, "ORIGINAL SOUND BY", _font(22, bold=True), gold, tracking=3.2)
+    _centered(draw, 615, "ATANDRA CHAKRABORTY (BURO)", _font(42, serif=True), ivory, tracking=1.2)
     _centered(draw, 684, "A VISUAL MUSIC FILM BY", _font(22, bold=True), gold, tracking=3.2)
     _centered(draw, 726, "SAYAN BHATTACHARYA   |   ATANDRA CHAKRABORTY", _font(32, bold=True), ivory, tracking=1.0)
-    _centered(draw, 810, "BETWEENTHENOTES.ORG", _font(24, bold=True), gold, tracking=3.0)
+    _centered(draw, 810, "BETWEENTHENOTES.STORE", _font(24, bold=True), gold, tracking=3.0)
     _centered(draw, 858, "WHERE THE SILENCE SPEAKS", _font(20, bold=True), muted, tracking=3.2)
 
     return np.asarray(image).astype(np.float32)

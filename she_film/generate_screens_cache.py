@@ -284,24 +284,56 @@ def _channel_hop_loop():
     return np.asarray(frames, dtype=np.uint8)
 
 
+def _romance_loop(path):
+    """Frame the existing romance shot around the two actors for the portrait CRT."""
+    out_w, out_h = FRAME_SIZE
+    raw_frames = []
+    cap = cv2.VideoCapture(path)
+    try:
+        while True:
+            ok, bgr = cap.read()
+            if not ok:
+                break
+            h, w = bgr.shape[:2]
+            crop_w = min(w, round(h * out_w / out_h))
+            x0 = (w - crop_w) // 2
+            crop = bgr[:, x0:x0 + crop_w]
+            rgb = cv2.cvtColor(cv2.resize(crop, (out_w, out_h), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
+            raw_frames.append(rgb)
+    finally:
+        cap.release()
+    if not raw_frames:
+        raise ValueError(f"No readable frames in the SHE romance clip: {path}")
+    turnaround = max(1, len(raw_frames) - 1)
+    phase = (np.arange(FRAME_COUNT) - 4 * FPS) % (2 * turnaround)
+    indices = np.minimum(phase, 2 * turnaround - phase)
+    return np.asarray([raw_frames[min(i, len(raw_frames) - 1)] for i in indices], dtype=np.uint8)
+
+
 def build_screens_cache(output_dir=None):
     film_dir = os.path.dirname(os.path.abspath(__file__))
     if output_dir is None:
         output_dir = os.path.join(film_dir, "cache")
     os.makedirs(output_dir, exist_ok=True)
     cache_dir = os.path.join(film_dir, "cache")
-
-    # User direction: first/left screen gets a coastal dinosaur drone pass;
-    # far-right screen carries quiet analog snow, not a full-frame glitch.
-    arr_dino = _dinosaur_plate(os.path.join(cache_dir, "flow_pokemon_dino_scaled.png"))
+    romance_path = os.path.join(os.path.dirname(film_dir), "assets", "screens", "clip-02.mp4")
+    if os.path.isfile(romance_path):
+        arr_romance = _romance_loop(romance_path)
+    elif os.environ.get("SHE_SCREENS_CACHE"):
+        raise FileNotFoundError(f"Required romance source is missing: {romance_path}")
+    else:
+        print(f"[CACHE] Romance source unavailable at {romance_path}; using the coded channel loop.")
+        arr_romance = _channel_hop_loop()
     arr_drone = _dinosaur_drone_plate(os.path.join(cache_dir, "flow_pokemon_dino_scaled.png"), variant=0)
     arr_dino_sim = _dinosaur_drone_plate(os.path.join(cache_dir, "flow_pokemon_dino_scaled.png"), variant=1)
     arr_right = _analog_noise_loop()
     
     out_npz = os.path.join(output_dir, "screens_90s.npz")
-    np.savez_compressed(out_npz, scr_left=arr_drone, scr_mid_left=arr_dino,
+    tmp_npz = os.path.join(output_dir, ".screens_90s.tmp.npz")
+    np.savez_compressed(tmp_npz, scr_left=arr_drone, scr_mid_left=arr_romance,
                         scr_mid_right=arr_dino_sim, scr_right=arr_right)
-    print(f"[CACHE] Built dinosaur aerial / field / analog CRT loops: {out_npz} ({os.path.getsize(out_npz) / 1024 / 1024:.2f} MB)")
+    os.replace(tmp_npz, out_npz)
+    print(f"[CACHE] Built dinosaur / romance / analog CRT loops: {out_npz} ({os.path.getsize(out_npz) / 1024 / 1024:.2f} MB)")
     return out_npz
 
 

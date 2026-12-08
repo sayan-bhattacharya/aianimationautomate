@@ -528,16 +528,30 @@ def _raptor_sprite():
     return np.asarray(im)
 
 
-def _cosmic_demigod():
-    path = os.path.join(os.path.dirname(__file__), "cache", "buddha_cosmic_demigod.jpg")
+def repair_buddha_corner(rgb):
+    """Repair the small baked-in mark shared by the cosmic and studio backing plates."""
+    x, y = 1841, 1000
+    radius = 25
+    patch = rgb[y-radius:y+radius+1, x-radius:x+radius+1].copy()
+    mask = np.zeros(patch.shape[:2], np.uint8)
+    cv2.ellipse(mask, (radius, radius), (20, 20), 0, 0, 360, 255, cv2.FILLED)
+    repaired = cv2.inpaint(patch, mask, 4, cv2.INPAINT_TELEA)
+    rgb[y-radius:y+radius+1, x-radius:x+radius+1] = repaired
+    return rgb
+
+
+def _buddha_backing_plate(filename):
+    path = os.path.join(os.path.dirname(__file__), "cache", filename)
     im = Image.open(path).convert("RGB").resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
-    return np.asarray(im).astype(np.float32)
+    return repair_buddha_corner(np.array(im)).astype(np.float32)
+
+
+def _cosmic_demigod():
+    return _buddha_backing_plate("buddha_cosmic_demigod.jpg")
 
 
 def _retro_telemetry_sleep():
-    path = os.path.join(os.path.dirname(__file__), "cache", "buddha_retro_studio_sleep.jpg")
-    im = Image.open(path).convert("RGB").resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
-    return np.asarray(im).astype(np.float32)
+    return _buddha_backing_plate("buddha_retro_studio_sleep.jpg")
 
 
 def _face_meditating():
@@ -827,7 +841,8 @@ def load():
     plates["flow_pine_sprout_v2"] = video_sprites.load_cached_video_sprite("flow_pine_sprout_v2")
     plates["flow_pine_decay_v2"] = video_sprites.load_cached_video_sprite("flow_pine_decay_v2")
 
-    screens_npz = os.path.join(CACHE, "screens_90s.npz")
+    requested_screen_cache = os.environ.get("SHE_SCREENS_CACHE")
+    screens_npz = requested_screen_cache or os.path.join(CACHE, "screens_90s.npz")
     if os.path.exists(screens_npz):
         try:
             # Materialize each feed once. Indexing an NpzFile in every
@@ -837,11 +852,18 @@ def load():
                 missing = [key for key in required if key not in screen_archive]
                 if missing:
                     raise ValueError(f"Screen cache is missing keys: {missing}")
-                plates["screens_90s"] = {key: screen_archive[key] for key in required}
+                feeds = {key: screen_archive[key] for key in required}
+                if any(feed.ndim != 4 or len(feed) < 2 or feed.shape[-1] != 3 for feed in feeds.values()):
+                    raise ValueError("Screen cache contains an invalid RGB sequence")
+                plates["screens_90s"] = feeds
         except Exception as exc:
+            if requested_screen_cache:
+                raise RuntimeError(f"Invalid studio screen cache: {screens_npz}") from exc
             print(f"[WARN] Could not load studio screen cache {screens_npz}: {exc}")
             plates["screens_90s"] = None
     else:
+        if requested_screen_cache:
+            raise FileNotFoundError(f"Studio screen cache is missing: {screens_npz}")
         plates["screens_90s"] = None
 
     dino_list = []

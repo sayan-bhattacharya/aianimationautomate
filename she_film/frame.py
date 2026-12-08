@@ -204,7 +204,7 @@ def _render_buddha_waveform(frame, t, buddha_alpha, plates):
 
     # Mystical Love Saturated White Heart Glow: slowly animated expansion (410s <= t <= 428s)
     if t >= 410.0:
-        glow_fade = min(1.0, max(0.0, (t - 410.0) / 12.0))
+        glow_fade = smooth((t - 410.0) / 12.0) * buddha_alpha
         # Animated slow expansion curve from t=410s to 428s
         expand_p = smooth((t - 410.0) / 17.0)
         # Gentle 43 BPM meditative heartbeat pulse
@@ -226,8 +226,11 @@ def _render_buddha_waveform(frame, t, buddha_alpha, plates):
         rays = 0.5 + 0.5 * np.cos(8.0 * angle + t * 0.35)
         
         # Highly saturated pure luminous white emission at heart core
-        white_intensity = glow_fade * (core_val * 255.0 + aura_val * 110.0 + rays * aura_val * 40.0 * expand_p)
-        gold_intensity = glow_fade * (aura_val * 50.0)
+        edge = np.clip(np.minimum((380 - np.abs(xx - heart_x)) / 95,
+                                  (300 - np.abs(yy - center_y)) / 85), 0, 1)
+        edge = edge * edge * (3.0 - 2.0 * edge)
+        white_intensity = glow_fade * edge * (core_val * 128.0 + aura_val * 52.0 + rays * aura_val * 22.0 * expand_p)
+        gold_intensity = glow_fade * edge * aura_val * 28.0
         
         y0, y1 = max(0, center_y - 300), min(HEIGHT, center_y + 300)
         x0, x1 = max(0, heart_x - 380), min(WIDTH, heart_x + 380)
@@ -239,14 +242,7 @@ def _render_buddha_waveform(frame, t, buddha_alpha, plates):
 
 
 def _render_studio_screens(base_studio, t, plates=None):
-    """
-    Renders the four-screen Buddha telemetry suite
-    using true perspective planar homography (cv2.warpPerspective) onto calibrated
-    perspective trapezoids that respect Z-axis depth vanishing geometry:
-      - Large left: Buddha meditation B-roll
-      - Two inner left screens: dinosaur and channel-surfing B-roll
-      - Right: Buddha portrait and mudra detail B-roll
-    """
+    """Project the four CRT programs inside the calibrated phosphor bounds."""
     studio = base_studio.copy()
     screens_data = plates.get("screens_90s") if plates is not None else None
     h_bg, w_bg = studio.shape[:2]
@@ -297,35 +293,28 @@ def _render_studio_screens(base_studio, t, plates=None):
 
         # Planar Homography Warping
         src_pts = np.array([[0, 0], [sw, 0], [sw, sh], [0, sh]], dtype=np.float32)
-        H = cv2.getPerspectiveTransform(src_pts, q)
-        warped = cv2.warpPerspective(scr, H, (w_bg, h_bg), flags=cv2.INTER_LANCZOS4)
-
-        # High-precision anti-aliased feathered mask
         x0 = max(0, int(np.min(q[:, 0]) - 8))
         y0 = max(0, int(np.min(q[:, 1]) - 8))
         x1 = min(w_bg, int(np.max(q[:, 0]) + 8))
         y1 = min(h_bg, int(np.max(q[:, 1]) + 8))
+        local_quad = q - np.array([x0, y0], dtype=np.float32)
+        homography = cv2.getPerspectiveTransform(src_pts, local_quad)
+        warped = cv2.warpPerspective(scr, homography, (x1 - x0, y1 - y0), flags=cv2.INTER_LANCZOS4)
 
         mask = np.zeros((y1 - y0, x1 - x0), dtype=np.float32)
-        local_poly = (q - np.array([x0, y0])).astype(np.int32)
+        local_poly = local_quad.astype(np.int32)
         cv2.fillConvexPoly(mask, local_poly, 1.0, lineType=cv2.LINE_AA)
         # fillConvexPoly already antialiases the boundary. Extra blur expands
         # coverage beyond the active area and bleeds into the bezel.
         mask = mask[:, :, None]
 
         roi_bg = studio[y0:y1, x0:x1]
-        roi_warp = warped[y0:y1, x0:x1]
         # Keep the feed inside its active-area mask; the bezel remains visible.
-        studio[y0:y1, x0:x1] = roi_bg * (1.0 - mask) + roi_warp * mask
+        studio[y0:y1, x0:x1] = roi_bg * (1.0 - mask) + warped * mask
 
-    # Large left screen: Buddha meditation B-roll.
     apply_perspective_screen(STUDIO_SCREEN_QUADS["scr_left"], "scr_left", [50, 70, 80])
-
-    # Inner monitors show the dinosaur plate and the playful channel-surfing reel.
     apply_perspective_screen(STUDIO_SCREEN_QUADS["scr_mid_left"], "scr_mid_left", [50, 70, 80])
     apply_perspective_screen(STUDIO_SCREEN_QUADS["scr_mid_right"], "scr_mid_right", [50, 70, 80])
-
-    # Right screen: Buddha portrait and mudra detail B-roll.
     apply_perspective_screen(STUDIO_SCREEN_QUADS["scr_right"], "scr_right", [45, 65, 30])
 
     return studio
