@@ -381,6 +381,69 @@ def _parasympathetic_swell_mod(t, audio_feats=None):
     return h_audio, w_audio
 
 
+def _mushroom_material_pass(sprite, t, stand_index):
+    """Add a restrained, deterministic cap relief pass for the daylight mushrooms.
+
+    The source growth plates already carry the authored silhouette.  This pass only
+    modulates the cap pixels with slow radial grooves and a warm rim lift so the
+    small early stands read as dimensional objects instead of flat brown cutouts.
+    It is deliberately procedural so every frame remains temporally consistent.
+    """
+    if sprite is None or sprite.size == 0 or t >= 128.0:
+        return sprite
+    out = sprite.astype(np.float32, copy=True)
+    h, w = out.shape[:2]
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    y = yy / max(1.0, float(h - 1))
+    x = (xx - (w - 1) * 0.5) / max(1.0, float(w))
+    # The upper 70% contains the stacked caps. Keep the stem/root untouched.
+    cap = np.clip((0.76 - y) / 0.46, 0.0, 1.0)
+    cap *= (out[:, :, 3] > 0.08).astype(np.float32)
+    # Eight soft radial grooves, phase-shifted by stand, with a very slow drift.
+    groove = 0.5 + 0.5 * np.sin(
+        x * math.tau * 8.0 + y * 5.5 + t * 0.16 + stand_index * 0.9
+    )
+    relief = (groove - 0.5) * cap * 0.095
+    out[:, :, 0] *= 1.0 + relief * 0.82
+    out[:, :, 1] *= 1.0 + relief * 0.36
+    out[:, :, 2] *= 1.0 - relief * 0.26
+    # A narrow warm cap rim keeps the object seated in the dawn/daylight key.
+    rim = np.exp(-((y - 0.53) / 0.055) ** 2) * cap
+    out[:, :, :3] += rim[:, :, None] * np.array([7.0, 3.5, 0.5], np.float32)
+    out[:, :, :3] = np.clip(out[:, :, :3], 0.0, 255.0)
+    return out
+
+
+def _organic_growth_motion(sprite, t, index, progress):
+    """Give emerging trees a low-frequency, root-pinned growth shimmer.
+
+    This replaces a hard matte pop with a slow wavy edge and a soft ordered
+    dither.  It is intentionally sub-pixel and never changes the rooted contour.
+    """
+    if sprite is None or sprite.size == 0 or progress >= 0.995:
+        return sprite
+    h, w = sprite.shape[:2]
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    v = np.clip(1.0 - yy / max(1.0, float(h - 1)), 0.0, 1.0)
+    root_lock = np.clip((v - 0.10) / 0.36, 0.0, 1.0)
+    amp = (1.0 - float(progress)) ** 0.65 * 1.65
+    dx = amp * np.sin(yy * 0.052 + t * 1.35 + index * 1.7) * root_lock
+    map_x = (xx - dx).astype(np.float32)
+    out = cv2.remap(
+        sprite, map_x, yy, cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0)
+    )
+    # Smooth, time-stable dither is confined to the silhouette edge.
+    alpha = out[:, :, 3]
+    edge = np.abs(cv2.Laplacian(alpha, cv2.CV_32F, ksize=3))
+    edge = np.clip(edge / 255.0 * 2.2, 0.0, 1.0)
+    grain = 0.5 + 0.5 * np.sin(
+        xx * 0.16 + yy * 0.09 + t * 2.0 + index * 2.4
+    )
+    out[:, :, 3] *= 1.0 - edge * (0.025 + 0.045 * (1.0 - progress)) * (0.72 + 0.28 * grain)
+    return out
+
+
 def _get_active_mushroom_stands(plates, t):
     """
     Returns list of (scaled_frame, x, y, grow_scale, alpha_fade) for all active stands at time t.
@@ -473,9 +536,15 @@ def _get_active_mushroom_stands(plates, t):
                                      borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
 
         swell_h_mod, swell_w_mod = _parasympathetic_swell_mod(t, plates.get("audio_feats"))
-        tw = max(16, int(raw.shape[1] * grow_scale * swell_w_mod))
-        th = max(16, int(raw.shape[0] * grow_scale * swell_h_mod))
+        # Early daylight stands are intentionally a little taller and slimmer so
+        # their scale sits inside the landscape instead of reading as saucers.
+        early_shape = 1.0
+        if t < 116.0:
+            early_shape = 0.90 if stand_index in (0, 2, 3) else 0.86
+        tw = max(16, int(raw.shape[1] * grow_scale * swell_w_mod * early_shape))
+        th = max(16, int(raw.shape[0] * grow_scale * swell_h_mod * (1.07 if t < 116.0 else 1.0)))
         scaled = cv2.resize(raw, (tw, th), interpolation=cv2.INTER_LINEAR)
+        scaled = _mushroom_material_pass(scaled, t, stand_index)
 
         # Soften the upper edge of tight source crops with a short optical
         # feather so the crown has no visible horizontal matte edge.
@@ -842,6 +911,12 @@ def forest(frame, plates, t, presence, decay=0.0, depth_layers=None, respect_rid
                 blend_decay = smooth(decay / 0.22)
                 sprite = sprite * (1.0 - blend_decay) + d_resized * blend_decay
 
+        if growing:
+            # The old opacity ramp saturated almost immediately, making the
+            # bare-trunk phase read as a pop. Let the source growth plate carry
+            # the silhouette while this pass keeps the edge alive and legible.
+            opacity *= 0.76 + 0.24 * smooth(emerge_p)
+            sprite = _organic_growth_motion(sprite, t, index, emerge_p)
         sprite = _tree_wind_and_contact(sprite, t, x, index, depth, plates.get("audio_feats"))
         if index == 0:
             # Subtle portrait depth-of-field blur on nearest foreground tree with large angular diameter
