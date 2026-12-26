@@ -48,6 +48,12 @@ scp <studio-target>:/teamspace/studios/this_studio/SHE_Film_4K_OpenCV/<commit>/s
   'E:\betweenthenotes\She\she_full_song_master_4k_polished.mp4'
 ```
 
+Or use the checked-in helper after replacing the Studio SSH target:
+
+```powershell
+.\pull_lightning_master.ps1 -SshTarget '<studio-target>' -Commit '<commit>'
+```
+
 Then verify locally:
 
 ```powershell
