@@ -24,6 +24,7 @@ export SHE_RENDER_WORKERS="${SHE_RENDER_WORKERS:-2}"
 echo "SHE release $revision"
 echo "Output directory: $SHE_RENDER_DIR"
 
+python3 -m she_film.pre_render_code_review
 bash run_lightning_opencv_4k.sh --check
 bash run_lightning_opencv_4k.sh
 
